@@ -70,18 +70,23 @@ registry = build_default_registry()
 client = make_client()  # import-time fallback; rebuilt from settings in lifespan
 
 
-async def _runtime_client() -> Any:
-    """The active API client, rebuilt from saved settings (key/base-url).
+async def _default_provider(session: Any = None) -> Provider | None:
+    """The Connections profile flagged as default, if any."""
+    async def _query(s: Any) -> Provider | None:
+        return (await s.execute(select(Provider).where(Provider.is_default == True))).scalars().first()  # noqa: E712
 
-    The settings panel writes its config to the DB; this reads it back so
-    chat/task runs always follow the panel (e.g. Ollama cloud) instead of the
-    import-time default. Falls back to the module-level client when the DB
-    has nothing stored or the panel config is Anthropic-default."""
-    from backend.routes.settings import _load_raw
+    if session is not None:
+        return await _query(session)
+    async with db.session() as s:
+        return await _query(s)
 
-    saved = await _load_raw(db)
-    if saved and (saved.get("base_url") or saved.get("api_key")):
-        return make_client(saved)
+
+async def _default_client() -> Any:
+    """The API client for agents with provider_id == 'default': the
+    Connections profile flagged is_default, else the import-time env client."""
+    prov = await _default_provider()
+    if prov and (prov.base_url or prov.api_key):
+        return make_client({"base_url": prov.base_url, "api_key": prov.api_key})
     return client
 
 
@@ -126,11 +131,14 @@ def _norm_name(s: str) -> str:
 
 async def _effective_model(agent: Agent, session: Any) -> str:
     """Model an agent will actually run on: its own pin, else the assigned
-    provider profile's default_model. Empty = agent is inactive (no model)."""
+    provider profile's default_model (falling back to the is_default
+    Connections profile when the agent uses "default"). Empty = inactive."""
     model = (agent.model or "").strip()
     if not model:
         pid = str(agent.provider_id or "default")
         prov = await session.get(Provider, int(pid)) if pid.isdigit() else None
+        if prov is None:
+            prov = await _default_provider(session)
         model = ((prov.default_model if prov else "") or "").strip()
     return model
 
@@ -190,12 +198,14 @@ async def _run_handler(req: RunRequest) -> dict[str, int]:
     hub = SSEHub(req.task_id, agent_snapshot["id"])
     await hub.emit("run_started", {"task": task_snapshot["title"]})
     try:
-        # Honor the model + provider configured in the settings panel, if any.
+        # Honor the proxy configured in the settings panel; model/client
+        # defaults come from the Connections profile flagged is_default.
         from backend.routes.settings import _load_raw
 
         saved = await _load_raw(db)
-        settings_model = (saved.get("model") or "").strip() or None
-        run_client = await _runtime_client()
+        default_prov = await _default_provider()
+        settings_model = ((default_prov.default_model if default_prov else "") or "").strip() or None
+        run_client = await _default_client()
 
         def _client_factory(resolved_model: str):
             """Per-agent provider routing: rebuild a dedicated client from the

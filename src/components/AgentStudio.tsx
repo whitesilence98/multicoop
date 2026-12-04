@@ -4,69 +4,58 @@ import {
 } from "lucide-react";
 import { api, Agent, ProviderProfile } from "../lib/api";
 import { useEmployer } from "../lib/store";
-import { useSettingsStore } from "../store/useSettingsStore";
 
 const TOOL_OPTIONS = ["read_file", "write_file", "list_dir", "web_search", "terminal"];
 
-/** Model options for the selector: pinned models from the settings panel
- * (added_models) first, then the fetched /v1/models catalog. */
-function useModelOptions() {
-  const addedModels = useSettingsStore((s) => s.form.added_models);
-  const fetched = useSettingsStore((s) => s.models);
-  const seen = new Set<string>();
-  const pinned = addedModels.filter((m) => !seen.has(m) && seen.add(m));
-  const catalog = fetched.filter((m) => !seen.has(m) && seen.add(m));
-  return { pinned, catalog };
+/** Model options for the selector: the chosen connection's pinned models
+ * (falling back to the ★ default connection when provider_id is "default"). */
+function modelsFor(providerId: string, profiles: ProviderProfile[]): string[] {
+  const prov = providerId === "default"
+    ? profiles.find((p) => p.is_default)
+    : profiles.find((p) => String(p.id) === providerId);
+  return prov?.added_models ?? [];
 }
 
 function ModelSelect({
   value,
+  providerId,
+  profiles,
   onChange,
 }: {
   value: string;              // "" = default
+  providerId: string;
+  profiles: ProviderProfile[];
   onChange: (m: string) => void;
 }) {
-  const { pinned, catalog } = useModelOptions();
+  const models = modelsFor(providerId, profiles);
   return (
     <select className="field w-full" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">default (provider's model)</option>
-      {pinned.length > 0 && (
-        <optgroup label="Configured (settings panel)">
-          {pinned.map((m) => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </optgroup>
-      )}
-      {catalog.length > 0 && (
-        <optgroup label="Provider catalog (/v1/models)">
-          {catalog.map((m) => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </optgroup>
-      )}
-      {/* Free-form fallback when catalog is empty/offline */}
-      {pinned.length === 0 && catalog.length === 0 && (
+      <option value="">default (connection's model)</option>
+      {models.map((m) => (
+        <option key={m} value={m}>{m}</option>
+      ))}
+      {models.length === 0 && (
         <option value={value || "__custom__"} disabled>
-          — fetch models in Settings, or leave default —
+          — add models to this connection in Settings —
         </option>
       )}
     </select>
   );
 }
 
-/** Connection (provider profile) selector. "default" = runtime connection. */
+/** Connection (provider profile) selector. "default" = the ★ default connection. */
 function ProviderSelect({
   value,
   profiles,
   onChange,
 }: {
-  value: string;              // provider_id, "default" = runtime
+  value: string;              // provider_id, "default" = the default connection
   profiles: ProviderProfile[];
   onChange: (id: string) => void;
 }) {
   return (
     <select className="field w-full" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="default">runtime (settings panel)</option>
+      <option value="default">default connection</option>
       {profiles.map((p) => (
         <option key={p.id} value={String(p.id)}>
           {p.name} · {p.kind}
@@ -186,6 +175,8 @@ function AgentEditForm({
         />
         <ModelSelect
           value={draft.model}
+          providerId={draft.provider_id}
+          profiles={profiles}
           onChange={(m) => setDraft({ ...draft, model: m })}
         />
       </div>
@@ -267,15 +258,13 @@ export default function AgentStudio() {
     setSyncBusy(dir);
     setSyncNote(null);
     try {
-      const r =
-        dir === "export"
-          ? await api.exportClaudeAgents()
-          : await api.importClaudeAgents();
       const parts: string[] = [];
       if (dir === "export") {
+        const r = await api.exportClaudeAgents();
         parts.push(`exported ${r.exported.length} → ${r.target_dir}`);
         if (r.skipped.length) parts.push(`skipped ${r.skipped.length}`);
       } else {
+        const r = await api.importClaudeAgents();
         if (r.created.length) parts.push(`created: ${r.created.join(", ")}`);
         if (r.updated.length) parts.push(`updated: ${r.updated.join(", ")}`);
         if (r.skipped.length) parts.push(`skipped ${r.skipped.length}`);
@@ -366,6 +355,8 @@ export default function AgentStudio() {
               </div>
               <ModelSelect
                 value={form.model}
+                providerId={form.provider_id}
+                profiles={profiles}
                 onChange={(m) => setForm({ ...form, model: m })}
               />
             </div>
@@ -497,6 +488,8 @@ export default function AgentStudio() {
                       />
                       <ModelSelect
                         value={a.model || ""}
+                        providerId={a.provider_id || "default"}
+                        profiles={profiles}
                         onChange={(m) => patchAgent(a.id, { model: m || null })}
                       />
                     </div>
