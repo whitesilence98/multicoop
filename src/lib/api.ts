@@ -32,6 +32,15 @@ export interface ProviderProfile {
   api_key_preview: string;
 }
 
+/** A named, switchable project folder — agents' tool calls run against
+ * whichever one is active. */
+export interface Project {
+  id: number;
+  name: string;
+  path: string;
+  is_active: boolean;
+}
+
 export interface Task {
   id: number;
   title: string;
@@ -116,6 +125,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ base_url, api_key }),
     }),
+
+  // Projects — switchable folders agent tool calls run against
+  listProjects: () => req<Project[]>("/projects"),
+  createProject: (name: string, path: string) =>
+    req<Project>("/projects", { method: "POST", body: JSON.stringify({ name, path }) }),
+  activateProject: (id: number) =>
+    req<Project>(`/projects/${id}/activate`, { method: "PATCH" }),
+  deleteProject: (id: number) =>
+    req<{ status: string }>(`/projects/${id}`, { method: "DELETE" }),
 
   // Claude Code agent-definition sync (.claude/agents/*.md)
   exportClaudeAgents: () =>

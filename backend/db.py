@@ -91,6 +91,19 @@ class Provider(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class Project(Base):
+    """A named, switchable project folder. Agents' tool calls (read_file,
+    write_file, list_dir, terminal) are confined to the active project's
+    root; exactly one row has is_active=True at a time."""
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    path: Mapped[str] = mapped_column(String(500))   # absolute folder path
+    is_active: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class Setting(Base):
     __tablename__ = "settings"
 

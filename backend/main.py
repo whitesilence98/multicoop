@@ -29,11 +29,12 @@ from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import select
 
 from backend.agent_runner import EventSink, make_client, run_agent
-from backend.db import DB, Agent, Provider, Task, event_to_dict, utcnow
+from backend.db import DB, Agent, Provider, Project, Task, event_to_dict, utcnow
 from backend.rate_limiter import Orchestrator, RunRequest
 from backend.routes.auth import router as auth_router
 from backend.routes.settings import router as settings_router
 from backend.routes.providers import router as providers_router, seed_from_env
+from backend.routes.projects import router as projects_router, seed_default as seed_default_project
 from backend.routes.claude_sync import router as claude_sync_router
 from backend.routes.chat import router as chat_router
 from backend.tools import ApprovalRequired, build_default_registry
@@ -88,6 +89,16 @@ async def _default_client() -> Any:
     if prov and (prov.base_url or prov.api_key):
         return make_client({"base_url": prov.base_url, "api_key": prov.api_key})
     return client
+
+
+async def _active_workspace() -> Path:
+    """The active Project's folder; falls back to the sandbox dir if none
+    is set or its folder no longer exists on disk."""
+    async with db.session() as s:
+        row = (await s.execute(select(Project).where(Project.is_active == True))).scalars().first()  # noqa: E712
+    if row and Path(row.path).is_dir():
+        return Path(row.path)
+    return WORKSPACE
 
 
 # ---- SSE hub + approval gate ---------------------------------------------------
@@ -206,6 +217,7 @@ async def _run_handler(req: RunRequest) -> dict[str, int]:
         default_prov = await _default_provider()
         settings_model = ((default_prov.default_model if default_prov else "") or "").strip() or None
         run_client = await _default_client()
+        workspace = await _active_workspace()
 
         def _client_factory(resolved_model: str):
             """Per-agent provider routing: rebuild a dedicated client from the
@@ -217,14 +229,14 @@ async def _run_handler(req: RunRequest) -> dict[str, int]:
 
         tools = registry.to_api_schema(agent_snapshot["allowed_tools"])
         usage = await run_agent(
-            run_client, registry, agent_snapshot, task_snapshot, hub, WORKSPACE,
+            run_client, registry, agent_snapshot, task_snapshot, hub, workspace,
             settings_model=settings_model,
             client_factory=_client_factory,
         )
 
         tools = registry.to_api_schema(agent_snapshot["allowed_tools"])
         usage = await run_agent(
-            run_client, registry, agent_snapshot, task_snapshot, hub, WORKSPACE,
+            run_client, registry, agent_snapshot, task_snapshot, hub, workspace,
             settings_model=settings_model,
             client_factory=_client_factory if agent_snapshot.get("model") else None,
         )
@@ -339,6 +351,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global orchestrator
     await db.init()
     seed_from_env(db)
+    seed_default_project(db, WORKSPACE)
     await _seed_default_agents()
     orchestrator = Orchestrator(run_handler=_run_handler, rpm=50, itpm=200_000, otpm=80_000, workers=4)
     await orchestrator.start()
@@ -419,6 +432,7 @@ app = FastAPI(title="AI Employer Orchestrator", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(settings_router)
 app.include_router(providers_router)
+app.include_router(projects_router)
 app.include_router(claude_sync_router)
 app.include_router(chat_router)
 app.add_middleware(
